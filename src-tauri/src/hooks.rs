@@ -245,12 +245,13 @@ impl HookManager {
             (resolved_leds, ttl, st.generation)
         };
 
-        let focus = choose_focus_index(leds);
         // Avoid redundant USB writes during rapid tool-call loops if hardware already matches
-        let skip_hid_write = source != "ui-test" && {
+        // and no LED is in timed breathing mode (type == 2).
+        let has_breathing = leds.iter().any(|&v| v == 2);
+        let skip_hid_write = source != "ui-test" && !has_breathing && {
             let snap = self.driver.snapshot();
-            let cur_state_matches = self.inner.lock().unwrap().current_state == canonical
-                && explicit_leds.is_none();
+            let cur_state_matches =
+                self.inner.lock().unwrap().current_state == canonical && explicit_leds.is_none();
             cur_state_matches
                 && snap.device_online
                 && snap
@@ -261,7 +262,7 @@ impl HookManager {
         let applied = if skip_hid_write {
             true
         } else {
-            self.driver.apply_work_leds(leds, focus).is_ok()
+            self.driver.apply_work_leds(leds, has_breathing).is_ok()
         };
         let now_str = Local::now().format("%H:%M:%S").to_string();
 
@@ -293,6 +294,27 @@ impl HookManager {
                 let drain = st.recent_events.len() - 30;
                 st.recent_events.drain(0..drain);
             }
+        }
+
+        // Keep firmware breathing active across AU05's ~10s workTime window until cleared/changed.
+        if has_breathing && canonical != "idle" && applied {
+            let mgr = self.clone();
+            let max_cycles: u32 = if ttl_sec > 0 {
+                (ttl_sec / 8).max(1)
+            } else {
+                36 // up to ~4.8 minutes while awaiting approval/input
+            };
+            self.rt.spawn(async move {
+                for _ in 0..max_cycles {
+                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    let still_same = mgr.inner.lock().unwrap().generation == gen;
+                    if !still_same || !mgr.driver.snapshot().device_online {
+                        break;
+                    }
+                    let drv = mgr.driver.clone();
+                    let _ = tokio::task::spawn_blocking(move || drv.apply_work_leds(leds, true)).await;
+                }
+            });
         }
 
         if ttl_sec > 0 && canonical != "idle" {
@@ -433,16 +455,6 @@ fn clamp_leds(leds: [u8; 4]) -> [u8; 4] {
         leds[2].min(2),
         leds[3].min(2),
     ]
-}
-
-fn choose_focus_index(leds: [u8; 4]) -> u8 {
-    if let Some(idx) = leds.iter().position(|&v| v == 2) {
-        return idx as u8;
-    }
-    if let Some(idx) = leds.iter().position(|&v| v == 1) {
-        return idx as u8;
-    }
-    0
 }
 
 // --- Minimal Zero-Dependency Localhost HTTP/1.1 Server ---

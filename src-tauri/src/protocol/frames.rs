@@ -67,13 +67,30 @@ pub struct BatteryInfo {
 pub struct IndicatorSettings {
     /// 0 = Off, 1 = All On, 2 = Work Mode
     pub mode: u8,
-    /// 0..=100 brightness in All On mode
+    /// 0..=20 raw brightness level in All On mode
     pub all_on_brightness: u8,
     /// Per-LED mode in Work Mode: [Key1, Key2, Key3, Knob] (0 = Off, 1 = Solid, 2 = Breathing)
     pub led_types: [u8; 4],
     pub breathe_enabled: Option<bool>,
     pub raw_bytes: Vec<u8>,
 }
+
+/// Default 24-byte AU05 lighting record used when hardware state has not been read yet.
+/// Layout: [mask, focus, mode, all_on_brightness(0..=20), 4 * [type, workTime, breatheLevel, breatheBright, alwaysOnBright]]
+pub const DEFAULT_INDICATOR_RECORD: [u8; 24] = [
+    0x00, 0x00, 0x02, 0x0C,
+    0x00, 0x0A, 0x02, 0x0F, 0x0F,
+    0x00, 0x0A, 0x02, 0x0F, 0x0F,
+    0x00, 0x0A, 0x02, 0x0F, 0x0F,
+    0x01, 0x0A, 0x02, 0x0F, 0x0F,
+];
+
+/// Single-bit field masks accepted by AU05 firmware on opcode 0x0B / 0x88 write (0x04).
+pub const LED_MASK_MODE: u8 = 0x01;
+pub const LED_MASK_ALL_ON_BRIGHTNESS: u8 = 0x02;
+pub const LED_MASK_TYPE: u8 = 0x04;
+pub const LED_MASK_BREATHE_BRIGHTNESS: u8 = 0x20;
+pub const LED_MASK_ALWAYS_ON_BRIGHTNESS: u8 = 0x40;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OnboardKeyEntry {
@@ -161,27 +178,25 @@ pub fn cmd_get_indicator_all() -> [u8; PLAINTEXT_LEN] {
     build_frame(0x01, 0x0B, 0x88, 0x01, &[])
 }
 
-pub fn cmd_set_led_mode(mode: u8) -> [u8; PLAINTEXT_LEN] {
-    build_frame(0x01, 0x0B, 0x88, 0x04, &[0x01, 0x00, mode])
-}
-
-pub fn cmd_set_led_brightness(level: u8) -> [u8; PLAINTEXT_LEN] {
-    build_frame(0x01, 0x0B, 0x88, 0x04, &[0x02, 0x00, 0x00, level.min(100)])
-}
-
-pub fn cmd_set_led_types(types: [u8; 4], focus_index: u8) -> [u8; PLAINTEXT_LEN] {
-    let mut payload = [0u8; 24];
-    payload[0] = 0x7C; // fieldMask: type|workTime|breatheLevel|breatheBright|alwaysOn
+/// Builds a compliant 28-byte AU05 lighting write frame carrying the full 24-byte record
+/// with a single-bit `mask` and target `focus_index` (0..=3).
+pub fn cmd_write_indicator(record: &[u8; 24], mask: u8, focus_index: u8) -> [u8; PLAINTEXT_LEN] {
+    let mut payload = *record;
+    payload[0] = mask;
     payload[1] = focus_index.min(3);
-    for (i, &t) in types.iter().enumerate() {
-        let base = 4 + 5 * i;
-        payload[base] = t;
-        payload[base + 1] = 0x0A; // workTime
-        payload[base + 2] = 0x02; // breatheLevel
-        payload[base + 3] = 0x02; // breatheBright
-        payload[base + 4] = 0x02; // alwaysOnBright
-    }
     build_frame(0x01, 0x0B, 0x88, 0x04, &payload)
+}
+
+pub fn cmd_set_led_mode(record: &[u8; 24], mode: u8) -> [u8; PLAINTEXT_LEN] {
+    let mut next = *record;
+    next[2] = mode.min(2);
+    cmd_write_indicator(&next, LED_MASK_MODE, 0)
+}
+
+pub fn cmd_set_led_brightness(record: &[u8; 24], level: u8) -> [u8; PLAINTEXT_LEN] {
+    let mut next = *record;
+    next[3] = level.min(20);
+    cmd_write_indicator(&next, LED_MASK_ALL_ON_BRIGHTNESS, 0)
 }
 
 pub fn cmd_get_indicator_breathe() -> [u8; PLAINTEXT_LEN] {
@@ -374,5 +389,17 @@ mod tests {
         assert_eq!(parsed[1].page, 0x02);
         assert!(!parsed[1].sign);
         assert_eq!(parsed[1].usage, 0x10);
+    }
+
+    #[test]
+    fn indicator_single_mask_preserves_full_record() {
+        let mut rec = DEFAULT_INDICATOR_RECORD;
+        rec[2] = 2;
+        rec[3] = 18;
+        rec[4 + 5 * 3] = 2; // Knob breathe
+        let frame = cmd_write_indicator(&rec, LED_MASK_TYPE, 3);
+        assert_eq!(&frame[0..8], &[0x01, 0x0B, 0x88, 0x04, 0x04, 0x03, 0x02, 0x12]);
+        assert_eq!(frame[4 + 4 + 5 * 3], 2);
+        assert_eq!(frame[4 + 4 + 5 * 3 + 3], 15);
     }
 }

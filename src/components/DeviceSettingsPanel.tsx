@@ -341,7 +341,7 @@ export function DeviceSettingsPanel({
           <div className="field">
             <div className="row" style={{ justifyContent: "space-between" }}>
               <label className="field-label" htmlFor="led-bright">
-                全灯モード明るさ ({brightness})
+                全灯モード明るさ ({brightness} / 20)
               </label>
               <button
                 type="button"
@@ -356,9 +356,9 @@ export function DeviceSettingsPanel({
               id="led-bright"
               type="range"
               min={0}
-              max={100}
+              max={20}
               disabled={disabled}
-              value={brightness}
+              value={Math.min(20, brightness)}
               onChange={(e) => setBrightness(Number(e.target.value))}
             />
           </div>

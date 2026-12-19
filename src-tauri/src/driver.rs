@@ -71,7 +71,7 @@ pub enum DriverCommand {
     SetLedMode(u8, mpsc::Sender<Result<(), String>>),
     SetLedBrightness(u8, mpsc::Sender<Result<(), String>>),
     SetLedTypes([u8; 4], u8, mpsc::Sender<Result<(), String>>),
-    ApplyWorkLeds([u8; 4], u8, mpsc::Sender<Result<(), String>>),
+    ApplyWorkLeds([u8; 4], bool, mpsc::Sender<Result<(), String>>),
     SetIndicatorBreathe(bool, mpsc::Sender<Result<(), String>>),
     SetMicEnable(bool, mpsc::Sender<Result<(), String>>),
     SetMicNr(MicNrSettings, mpsc::Sender<Result<(), String>>),
@@ -142,9 +142,11 @@ impl DeviceDriver {
         let _ = self.tx.send(DriverCommand::SetIdlePauseSeconds(seconds));
     }
 
-    /// Ensure Work Mode (2) and apply per-LED states [K1, K2, K3, Knob] (0=Off, 1=Solid, 2=Breathe).
-    pub fn apply_work_leds(&self, types: [u8; 4], focus_index: u8) -> Result<(), String> {
-        self.send_sync(move |tx| DriverCommand::ApplyWorkLeds(types, focus_index, tx))
+    /// Ensure Work Mode (2) and apply per-LED states [K1, K2, K3, Knob] (0=Off, 1=Solid, 2=Breathe)
+    /// using AU05 single-bit field masks. When `force_retrigger` is true, re-sends type writes for
+    /// active LEDs so firmware restarts its workTime breathing duration.
+    pub fn apply_work_leds(&self, types: [u8; 4], force_retrigger: bool) -> Result<(), String> {
+        self.send_sync(move |tx| DriverCommand::ApplyWorkLeds(types, force_retrigger, tx))
     }
 
     pub fn shutdown(&self) {
@@ -423,10 +425,11 @@ fn worker_loop(
                     let _ = reply.send(res);
                 }
                 DriverCommand::SetLedMode(mode, reply) => {
+                    let rec = current_indicator_record(&snapshot);
                     let res = write_and_refresh(
                         device.as_ref(),
                         "set_led_mode",
-                        frames::cmd_set_led_mode(mode),
+                        frames::cmd_set_led_mode(&rec, mode),
                         &emit_pkt,
                         || {
                             if let Some(d) = device.as_ref() {
@@ -438,10 +441,11 @@ fn worker_loop(
                     let _ = reply.send(res);
                 }
                 DriverCommand::SetLedBrightness(level, reply) => {
+                    let rec = current_indicator_record(&snapshot);
                     let res = write_and_refresh(
                         device.as_ref(),
                         "set_led_brightness",
-                        frames::cmd_set_led_brightness(level),
+                        frames::cmd_set_led_brightness(&rec, level),
                         &emit_pkt,
                         || {
                             if let Some(d) = device.as_ref() {
@@ -453,69 +457,41 @@ fn worker_loop(
                     let _ = reply.send(res);
                 }
                 DriverCommand::SetLedTypes(types, focus, reply) => {
-                    let res = write_and_refresh(
-                        device.as_ref(),
-                        "set_led_types",
-                        frames::cmd_set_led_types(types, focus),
-                        &emit_pkt,
-                        || {
-                            if let Some(d) = device.as_ref() {
-                                thread::sleep(Duration::from_millis(60));
-                                read_indicator_into_snap(d, &snapshot, &on_snapshot, &emit_pkt);
-                            }
-                        },
-                    );
+                    let res = if let Some(d) = device.as_ref() {
+                        let r = apply_work_leds_to_device(
+                            d,
+                            &snapshot,
+                            &on_snapshot,
+                            &emit_pkt,
+                            types,
+                            true,
+                            Some(focus),
+                        );
+                        if r.is_ok() {
+                            thread::sleep(Duration::from_millis(60));
+                            read_indicator_into_snap(d, &snapshot, &on_snapshot, &emit_pkt);
+                        }
+                        r
+                    } else {
+                        Err("AU05 is not connected".into())
+                    };
                     let _ = reply.send(res);
                 }
-                DriverCommand::ApplyWorkLeds(types, focus, reply) => {
+                DriverCommand::ApplyWorkLeds(types, force_retrigger, reply) => {
                     let res = if let Some(d) = device.as_ref() {
-                        let (is_online, cur_mode) = {
-                            let s = snapshot.lock().unwrap();
-                            (s.device_online, s.indicator.as_ref().map(|i| i.mode))
-                        };
+                        let is_online = snapshot.lock().unwrap().device_online;
                         if !is_online {
                             Err("AU05 is offline or in standby".into())
                         } else {
-                            let mut mode_ok = Ok(());
-                            if cur_mode != Some(2) {
-                                mode_ok = send_raw_frame(
-                                    d,
-                                    "hook_led_mode",
-                                    &frames::cmd_set_led_mode(2),
-                                    &emit_pkt,
-                                );
-                                if mode_ok.is_ok() {
-                                    thread::sleep(Duration::from_millis(25));
-                                }
-                            }
-                            match mode_ok {
-                                Ok(()) => {
-                                    let r = send_raw_frame(
-                                        d,
-                                        "hook_led_types",
-                                        &frames::cmd_set_led_types(types, focus),
-                                        &emit_pkt,
-                                    );
-                                    if r.is_ok() {
-                                        update_snap(&snapshot, &on_snapshot, |s| {
-                                            if let Some(ind) = s.indicator.as_mut() {
-                                                ind.mode = 2;
-                                                ind.led_types = types;
-                                            } else {
-                                                s.indicator = Some(IndicatorSettings {
-                                                    mode: 2,
-                                                    all_on_brightness: 100,
-                                                    led_types: types,
-                                                    breathe_enabled: None,
-                                                    raw_bytes: vec![],
-                                                });
-                                            }
-                                        });
-                                    }
-                                    r
-                                }
-                                Err(e) => Err(e),
-                            }
+                            apply_work_leds_to_device(
+                                d,
+                                &snapshot,
+                                &on_snapshot,
+                                &emit_pkt,
+                                types,
+                                force_retrigger,
+                                None,
+                            )
                         }
                     } else {
                         Err("AU05 is not connected".into())
@@ -886,6 +862,131 @@ where
     let d = dev.ok_or_else(|| "AU05 is not connected".to_string())?;
     send_raw_frame(d, kind, &frame, emit_pkt)?;
     after();
+    Ok(())
+}
+
+fn current_indicator_record(snapshot: &Arc<Mutex<DeviceSnapshot>>) -> [u8; 24] {
+    let s = snapshot.lock().unwrap();
+    if let Some(ind) = s.indicator.as_ref() {
+        if ind.raw_bytes.len() >= 24 {
+            let mut rec = [0u8; 24];
+            rec.copy_from_slice(&ind.raw_bytes[..24]);
+            return rec;
+        }
+    }
+    frames::DEFAULT_INDICATOR_RECORD
+}
+
+fn apply_work_leds_to_device<F>(
+    dev: &HidDevice,
+    snapshot: &Arc<Mutex<DeviceSnapshot>>,
+    on_snapshot: &SnapshotCallback,
+    emit_pkt: &F,
+    types: [u8; 4],
+    force_retrigger: bool,
+    single_focus: Option<u8>,
+) -> Result<(), String>
+where
+    F: Fn(&str, &str, &[u8]),
+{
+    let has_cached = snapshot
+        .lock()
+        .unwrap()
+        .indicator
+        .as_ref()
+        .is_some_and(|i| i.raw_bytes.len() >= 24);
+    if !has_cached {
+        read_indicator_into_snap(dev, snapshot, on_snapshot, emit_pkt);
+    }
+
+    let mut rec = current_indicator_record(snapshot);
+    let mut wrote_any = false;
+
+    // 1. Ensure Work Mode (mode = 2) using single-bit mask 0x01
+    if rec[2] != 2 {
+        rec[2] = 2;
+        send_raw_frame(
+            dev,
+            "led_mode_work",
+            &frames::cmd_write_indicator(&rec, frames::LED_MASK_MODE, 0),
+            emit_pkt,
+        )?;
+        thread::sleep(Duration::from_millis(25));
+        wrote_any = true;
+    }
+
+    // 2. Write each changed (or re-triggered) LED with single-bit masks
+    for idx in 0..4usize {
+        let base = 4 + 5 * idx;
+        let prev_type = rec[base];
+        let next_type = types[idx].min(2);
+
+        if let Some(f) = single_focus {
+            if idx != (f.min(3) as usize) && prev_type == next_type {
+                continue;
+            }
+        }
+
+        // Ensure visible brightness (0..=20 scale; restore if previously clobbered too low)
+        if next_type == 2 && rec[base + 3] < 10 {
+            rec[base + 3] = 15;
+            send_raw_frame(
+                dev,
+                &format!("led{idx}_breathe_bright"),
+                &frames::cmd_write_indicator(&rec, frames::LED_MASK_BREATHE_BRIGHTNESS, idx as u8),
+                emit_pkt,
+            )?;
+            thread::sleep(Duration::from_millis(20));
+            wrote_any = true;
+        }
+        if next_type == 1 && rec[base + 4] < 10 {
+            rec[base + 4] = 15;
+            send_raw_frame(
+                dev,
+                &format!("led{idx}_solid_bright"),
+                &frames::cmd_write_indicator(
+                    &rec,
+                    frames::LED_MASK_ALWAYS_ON_BRIGHTNESS,
+                    idx as u8,
+                ),
+                emit_pkt,
+            )?;
+            thread::sleep(Duration::from_millis(20));
+            wrote_any = true;
+        }
+
+        let need_type_write = prev_type != next_type
+            || (force_retrigger && next_type != 0)
+            || single_focus == Some(idx as u8);
+        if need_type_write {
+            rec[base] = next_type;
+            send_raw_frame(
+                dev,
+                &format!("led{idx}_type_{next_type}"),
+                &frames::cmd_write_indicator(&rec, frames::LED_MASK_TYPE, idx as u8),
+                emit_pkt,
+            )?;
+            thread::sleep(Duration::from_millis(20));
+            wrote_any = true;
+        }
+    }
+
+    if wrote_any {
+        let led_types = [rec[4], rec[9], rec[14], rec[19]];
+        let all_on_brightness = rec[3];
+        let raw_bytes = rec.to_vec();
+        update_snap(snapshot, on_snapshot, |s| {
+            let prev_breathe = s.indicator.as_ref().and_then(|i| i.breathe_enabled);
+            s.indicator = Some(IndicatorSettings {
+                mode: 2,
+                all_on_brightness,
+                led_types,
+                breathe_enabled: prev_breathe,
+                raw_bytes,
+            });
+        });
+    }
+
     Ok(())
 }
 

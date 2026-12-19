@@ -527,6 +527,7 @@ export function App() {
                 <AlertTriangle size={16} />
                 <span>
                   macOS の「アクセシビリティ」権限が未許可のため、カスタムショートカット送信がブロックされます。
+                  （アップデート後に消えない場合は、システム設定から一度「−」削除して再追加し、アプリを再起動してください）
                 </span>
               </div>
               <div className="row">
