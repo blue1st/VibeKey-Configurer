@@ -1,0 +1,32 @@
+[package]
+name = "vibe-key-configurer"
+version = "0.1.0"
+edition = "2021"
+description = "Open-source configurator and resident driver for Ulanzi AU05 Vibe Key"
+
+[lib]
+name = "vibe_key_configurer_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hidapi = { version = "2.6", default-features = false, features = ["macos-shared-device"] }
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
+thiserror = "2"
+dirs = "6"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.24"
+core-foundation = "0.10"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSApplication", "NSEvent", "NSGraphicsContext"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSGeometry"] }
