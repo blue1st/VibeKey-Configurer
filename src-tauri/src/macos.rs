@@ -285,6 +285,17 @@ pub fn open_privacy_pane(pane: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn open_github_url(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://github.com/blue1st/VibeKey-Configurer") {
+        return Err("Refusing to open unexpected URL".into());
+    }
+    Command::new("open")
+        .arg(url)
+        .spawn()
+        .map_err(|e| format!("Failed to open URL: {e}"))?;
+    Ok(())
+}
+
 pub fn run_shell_command(cmd: String) {
     thread::spawn(move || {
         let _ = Command::new("/bin/zsh").arg("-lc").arg(&cmd).spawn();

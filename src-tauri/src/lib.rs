@@ -5,6 +5,7 @@ pub mod hooks;
 pub mod macos;
 pub mod protocol;
 pub mod tray;
+pub mod updater;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,11 +20,13 @@ use crate::hooks::{AntigravityHooksStatus, ClaudeHooksStatus, HookManager, HookS
 use crate::macos::{PermissionStatus, RunningAppInfo};
 use crate::protocol::frames::{OnboardKeyEntry, RawKeyNotice};
 use crate::protocol::hid_codes;
+use crate::updater::{UpdateManager, UpdateStatus};
 
 pub struct AppState {
     pub driver: DeviceDriver,
     pub engine: GestureEngine,
     pub hooks: HookManager,
+    pub updater: UpdateManager,
     pub packet_logs: Arc<Mutex<Vec<PacketLogEntry>>>,
     pub action_logs: Arc<Mutex<Vec<ActionFiredEvent>>>,
 }
@@ -70,11 +73,13 @@ async fn save_app_config(
     let next_host = new_config.settings.host_control_enabled;
     let next_idle = new_config.settings.idle_pause_seconds;
     let next_hooks = new_config.hooks.clone();
+    let next_auto_update = new_config.settings.auto_check_updates;
 
     config::save_config(&new_config)?;
     state.engine.update_config(new_config);
     state.driver.set_idle_pause_seconds(next_idle);
     state.hooks.update_config(next_hooks);
+    state.updater.set_auto_check_enabled(next_auto_update);
 
     if prev_host != next_host {
         let _ = run_driver_cmd(state.driver.clone(), move |tx| {
@@ -341,6 +346,25 @@ fn uninstall_antigravity_hooks() -> Result<AntigravityHooksStatus, String> {
     hooks::uninstall_antigravity_hooks()
 }
 
+#[tauri::command]
+fn get_update_status(state: State<'_, AppState>) -> UpdateStatus {
+    state.updater.status()
+}
+
+#[tauri::command]
+async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
+    let updater = state.updater.clone();
+    tauri::async_runtime::spawn_blocking(move || updater.check_now_blocking())
+        .await
+        .map_err(|e| format!("Task join error: {e}"))
+}
+
+#[tauri::command]
+fn open_release_page(state: State<'_, AppState>, url: Option<String>) -> Result<(), String> {
+    let target = url.unwrap_or_else(|| state.updater.status().release_url);
+    macos::open_github_url(&target)
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter("info")
@@ -356,6 +380,7 @@ pub fn run() {
             let initial_idle_pause = initial_config.settings.idle_pause_seconds;
             let initial_hooks_config = initial_config.hooks.clone();
             let start_minimized = initial_config.settings.start_minimized;
+            let auto_check_updates = initial_config.settings.auto_check_updates;
 
             let rt_handle = tauri::async_runtime::handle().inner().clone();
             let engine = GestureEngine::new(initial_config, rt_handle.clone());
@@ -433,7 +458,7 @@ pub fn run() {
                 on_packet,
             );
 
-            let hooks = HookManager::new(initial_hooks_config, driver.clone(), rt_handle);
+            let hooks = HookManager::new(initial_hooks_config, driver.clone(), rt_handle.clone());
             let app_for_hooks = app_handle.clone();
             hooks.set_callback(Arc::new(move |st: HookStatus| {
                 let _ = app_for_hooks.emit("au05://hook-status", &st);
@@ -441,8 +466,28 @@ pub fn run() {
             *hooks_slot.lock().unwrap() = Some(hooks.clone());
             hooks.start();
 
+            let updater = UpdateManager::new(auto_check_updates, rt_handle);
+            let app_for_update = app_handle.clone();
+            updater.set_callback(Arc::new(move |st: UpdateStatus| {
+                let _ = app_for_update.emit("au05://update-status", &st);
+                tray::refresh_tray_from_state(&app_for_update);
+            }));
+
+            // Register state before building tray so tray menu can read update status
+            app.manage(AppState {
+                driver: driver.clone(),
+                engine: engine.clone(),
+                hooks,
+                updater: updater.clone(),
+                packet_logs,
+                action_logs,
+            });
+
             // Build macOS menu bar tray icon
-            tray::build_tray(&app_handle, driver.clone(), engine.clone())?;
+            tray::build_tray(&app_handle, driver, engine.clone())?;
+
+            // Start daily GitHub release update check loop
+            updater.start_background_loop();
 
             // Frontmost app watcher for automatic per-app profile switching
             let engine_watcher = engine.clone();
@@ -456,6 +501,8 @@ pub fn run() {
             });
 
             if start_minimized {
+                #[cfg(target_os = "macos")]
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.hide();
                 }
@@ -463,21 +510,13 @@ pub fn run() {
                 tray::show_main_window(&app_handle);
             }
 
-            app.manage(AppState {
-                driver,
-                engine,
-                hooks,
-                packet_logs,
-                action_logs,
-            });
-
             Ok(())
         })
         .on_window_event(|window, event| {
             // Closing window hides to menu bar instead of quitting the resident driver
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
                 api.prevent_close();
+                tray::hide_main_window(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -517,15 +556,26 @@ pub fn run() {
             get_antigravity_hooks_status,
             install_antigravity_hooks,
             uninstall_antigravity_hooks,
+            get_update_status,
+            check_for_updates,
+            open_release_page,
         ])
         .build(tauri::generate_context!())
         .expect("Error while building VibeKey Configurer")
-        .run(|app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
+        .run(|app_handle, event| match event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                tray::show_main_window(app_handle);
+            }
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     state.hooks.shutdown();
                     state.driver.shutdown();
                 }
             }
+            _ => {}
         });
 }

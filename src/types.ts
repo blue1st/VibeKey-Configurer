@@ -59,6 +59,7 @@ export interface RuntimeSettings {
   long_press_ms: number;
   auto_switch_app_profile: boolean;
   start_minimized: boolean;
+  auto_check_updates: boolean;
 }
 
 export interface HookLedPatterns {
@@ -114,6 +115,20 @@ export interface AntigravityHooksStatus {
   installed: boolean;
   installed_events: string[];
   installed_port: number | null;
+}
+
+export interface UpdateStatus {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string;
+  release_name: string | null;
+  release_notes: string | null;
+  published_at: string | null;
+  last_checked_at: string | null;
+  checking: boolean;
+  last_error: string | null;
+  auto_check_enabled: boolean;
 }
 
 export interface AppConfig {

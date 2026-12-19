@@ -9,6 +9,9 @@ import {
   BatteryLow,
   BatteryMedium,
   Bell,
+  Copy,
+  Download,
+  ExternalLink,
   Keyboard,
   Layers,
   Play,
@@ -16,6 +19,7 @@ import {
   RefreshCw,
   Sliders,
   Trash2,
+  X,
 } from "lucide-react";
 
 import { api } from "./api";
@@ -39,6 +43,7 @@ import type {
   PacketLogEntry,
   PermissionStatus,
   RawKeyNotice,
+  UpdateStatus,
 } from "./types";
 
 type NavTab = "keymap" | "profiles" | "hooks" | "device" | "monitor";
@@ -121,6 +126,8 @@ export function App() {
     updated_at: null,
     recent_events: [],
   });
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimer = useRef<number | null>(null);
@@ -135,7 +142,7 @@ export function App() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [snap, cfg, ctx, perm, catalog, logs, hStatus] = await Promise.all([
+      const [snap, cfg, ctx, perm, catalog, logs, hStatus, uStatus] = await Promise.all([
         api.getDeviceSnapshot(),
         api.getConfig(),
         api.getActiveContext(),
@@ -143,6 +150,7 @@ export function App() {
         api.getKeyCatalog(),
         api.getLogs(),
         api.getHookStatus(),
+        api.getUpdateStatus(),
       ]);
       if (!mounted) return;
       setSnapshot(snap);
@@ -153,6 +161,7 @@ export function App() {
       setActionLogs(logs[0]);
       setPacketLogs(logs[1]);
       setHookStatus(hStatus);
+      setUpdateStatus(uStatus);
       setEditingLayerId(cfg.active_layer_id || cfg.layers[0]?.id || "");
     })();
 
@@ -160,6 +169,7 @@ export function App() {
       listen<DeviceSnapshot>("au05://status", (e) => setSnapshot(e.payload)),
       listen<ActiveContext>("au05://context", (e) => setContext(e.payload)),
       listen<HookStatus>("au05://hook-status", (e) => setHookStatus(e.payload)),
+      listen<UpdateStatus>("au05://update-status", (e) => setUpdateStatus(e.payload)),
       listen<RawKeyNotice>("au05://key-event", (e) => {
         const { control, pressed } = e.payload;
         const isRot = control === "knob_cw" || control === "knob_ccw";
@@ -210,6 +220,31 @@ export function App() {
       setContext(ctx);
     } catch (e) {
       notify(`設定の保存に失敗しました: ${String(e)}`);
+    }
+  };
+
+  const handleCheckForUpdates = async () => {
+    try {
+      const st = await api.checkForUpdates();
+      setUpdateStatus(st);
+      if (st.last_error) {
+        notify(`アップデート確認エラー: ${st.last_error}`);
+      } else if (st.update_available && st.latest_version) {
+        setDismissedUpdateVersion(null);
+        notify(`新しいバージョン v${st.latest_version} が公開されています`);
+      } else {
+        notify(`最新バージョンです (v${st.current_version})`);
+      }
+    } catch (e) {
+      notify(`アップデート確認に失敗しました: ${String(e)}`);
+    }
+  };
+
+  const handleOpenReleasePage = async (url?: string) => {
+    try {
+      await api.openReleasePage(url);
+    } catch (e) {
+      notify(`リリースページを開けませんでした: ${String(e)}`);
     }
   };
 
@@ -452,12 +487,31 @@ export function App() {
             className={`nav-btn ${tab === "monitor" ? "active" : ""}`}
             onClick={() => setTab("monitor")}
           >
-            <Activity size={16} /> モニター & システム
+            <Activity size={16} />
+            <span style={{ flex: 1 }}>モニター & システム</span>
+            {updateStatus?.update_available && (
+              <span
+                className="badge"
+                style={{
+                  background: "var(--accent)",
+                  color: "#06131f",
+                  fontWeight: 800,
+                  fontSize: 10,
+                }}
+                title={`新バージョン v${updateStatus.latest_version} が利用可能`}
+              >
+                NEW
+              </span>
+            )}
           </button>
         </nav>
 
         {/* Footer Hardware Info */}
         <div className="sidebar-footer">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <span>アプリ</span>
+            <strong>v{updateStatus?.current_version ?? "-"}</strong>
+          </div>
           <div className="row" style={{ justifyContent: "space-between" }}>
             <span>FW (本体 / ドングル)</span>
             <strong>
@@ -520,6 +574,50 @@ export function App() {
         </header>
 
         <div className="content-scroll">
+          {/* Update Available Banner */}
+          {updateStatus?.update_available &&
+            updateStatus.latest_version &&
+            dismissedUpdateVersion !== updateStatus.latest_version && (
+              <div className="banner banner-info">
+                <div className="row">
+                  <Download size={16} />
+                  <span>
+                    新しいバージョン <strong>v{updateStatus.latest_version}</strong>{" "}
+                    が公開されています（現在: v{updateStatus.current_version}）
+                  </span>
+                </div>
+                <div className="row-wrap">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => handleOpenReleasePage(updateStatus.release_url)}
+                  >
+                    <ExternalLink size={12} /> リリースページを開く
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={async () => {
+                      await navigator.clipboard
+                        .writeText("brew upgrade --cask vibe-key-configurer")
+                        .catch(() => {});
+                      notify("Homebrew 更新コマンドをコピーしました");
+                    }}
+                  >
+                    <Copy size={12} /> brew コマンドをコピー
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    aria-label="アップデート通知を閉じる"
+                    onClick={() => setDismissedUpdateVersion(updateStatus.latest_version)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              </div>
+            )}
+
           {/* Permission / Error Banners */}
           {!permissions.accessibility_trusted && (
             <div className="banner banner-warn">
@@ -782,9 +880,12 @@ export function App() {
             <MonitorPanel
               config={config}
               permissions={permissions}
+              updateStatus={updateStatus}
               actionLogs={actionLogs}
               packetLogs={packetLogs}
               onUpdateConfig={persistConfig}
+              onCheckForUpdates={handleCheckForUpdates}
+              onOpenReleasePage={handleOpenReleasePage}
               onClearLogs={async () => {
                 await api.clearLogs();
                 setActionLogs([]);

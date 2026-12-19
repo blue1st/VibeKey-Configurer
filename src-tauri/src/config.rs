@@ -126,6 +126,9 @@ pub struct RuntimeSettings {
     pub auto_switch_app_profile: bool,
     #[serde(default)]
     pub start_minimized: bool,
+    /// Automatically check GitHub Releases once per day for new app versions.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 fn default_true() -> bool {
@@ -150,6 +153,7 @@ impl Default for RuntimeSettings {
             long_press_ms: 450,
             auto_switch_app_profile: true,
             start_minimized: false,
+            auto_check_updates: true,
         }
     }
 }
@@ -183,7 +187,7 @@ fn default_pattern_working() -> [u8; 4] {
     [0, 0, 0, 1]
 }
 fn default_pattern_waiting() -> [u8; 4] {
-    [0, 2, 0, 0]
+    [0, 2, 1, 0]
 }
 fn default_pattern_attention() -> [u8; 4] {
     [0, 0, 2, 0]

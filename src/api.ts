@@ -13,6 +13,7 @@ import type {
   PacketLogEntry,
   PermissionStatus,
   RunningAppInfo,
+  UpdateStatus,
 } from "./types";
 
 export const api = {
@@ -81,4 +82,8 @@ export const api = {
     invoke<AntigravityHooksStatus>("install_antigravity_hooks"),
   uninstallAntigravityHooks: () =>
     invoke<AntigravityHooksStatus>("uninstall_antigravity_hooks"),
+  getUpdateStatus: () => invoke<UpdateStatus>("get_update_status"),
+  checkForUpdates: () => invoke<UpdateStatus>("check_for_updates"),
+  openReleasePage: (url?: string) =>
+    invoke<void>("open_release_page", { url: url ?? null }),
 };

@@ -1,19 +1,33 @@
 import { useState } from "react";
-import { Activity, Download, ShieldCheck, Sliders, Trash2, Upload } from "lucide-react";
+import {
+  Activity,
+  Copy,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  ShieldCheck,
+  Sliders,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { api } from "../api";
 import type {
   ActionFiredEvent,
   AppConfig,
   PacketLogEntry,
   PermissionStatus,
+  UpdateStatus,
 } from "../types";
 
 interface Props {
   config: AppConfig;
   permissions: PermissionStatus;
+  updateStatus: UpdateStatus | null;
   actionLogs: ActionFiredEvent[];
   packetLogs: PacketLogEntry[];
   onUpdateConfig: (next: AppConfig) => void;
+  onCheckForUpdates: () => void;
+  onOpenReleasePage: (url?: string) => void;
   onClearLogs: () => void;
   onRefreshPermissions: () => void;
   onNotify: (msg: string) => void;
@@ -22,9 +36,12 @@ interface Props {
 export function MonitorPanel({
   config,
   permissions,
+  updateStatus,
   actionLogs,
   packetLogs,
   onUpdateConfig,
+  onCheckForUpdates,
+  onOpenReleasePage,
   onClearLogs,
   onRefreshPermissions,
   onNotify,
@@ -197,6 +214,111 @@ export function MonitorPanel({
               }
             />
           </label>
+        </div>
+      </div>
+
+      {/* App Update Check */}
+      <div className="card">
+        <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
+          <div>
+            <h3 className="card-title">
+              <Download size={16} /> アプリのアップデート確認
+            </h3>
+            <p className="card-desc" style={{ marginBottom: 0 }}>
+              GitHub Releases を 1 日 1 回自動確認し、新しいバージョンが公開されたらお知らせします。
+            </p>
+          </div>
+          {updateStatus && (
+            <span
+              className={`pill ${
+                updateStatus.update_available ? "pill-sleep" : "pill-online"
+              }`}
+            >
+              <span className="dot" />
+              {updateStatus.update_available && updateStatus.latest_version
+                ? `v${updateStatus.latest_version} あり`
+                : `最新 (v${updateStatus.current_version})`}
+            </span>
+          )}
+        </div>
+
+        <div
+          className="row-wrap"
+          style={{
+            justifyContent: "space-between",
+            padding: "10px 12px",
+            borderRadius: 10,
+            background: "var(--surface-elev)",
+            marginBottom: 10,
+            fontSize: 12.5,
+          }}
+        >
+          <span>
+            現在: <strong>v{updateStatus?.current_version ?? "-"}</strong>
+            {updateStatus?.latest_version && (
+              <>
+                {" "}
+                / 最新: <strong>v{updateStatus.latest_version}</strong>
+              </>
+            )}
+          </span>
+          <span style={{ color: "var(--text-muted)" }}>
+            最終確認: {updateStatus?.last_checked_at ?? "未確認"}
+          </span>
+        </div>
+
+        {updateStatus?.last_error && (
+          <div style={{ color: "var(--danger)", fontSize: 12, marginBottom: 10 }}>
+            確認エラー: {updateStatus.last_error}
+          </div>
+        )}
+
+        <label className="switch-row" style={{ marginBottom: 12 }}>
+          <span>1 日 1 回自動でバージョンアップを確認する</span>
+          <input
+            type="checkbox"
+            {...({ switch: "" } as Record<string, string>)}
+            checked={config.settings.auto_check_updates}
+            onChange={(e) =>
+              onUpdateConfig({
+                ...config,
+                settings: { ...config.settings, auto_check_updates: e.target.checked },
+              })
+            }
+          />
+        </label>
+
+        <div className="row-wrap">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={updateStatus?.checking}
+            onClick={onCheckForUpdates}
+          >
+            <RefreshCw size={14} className={updateStatus?.checking ? "spin" : ""} />
+            {updateStatus?.checking ? "確認中..." : "今すぐ確認"}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onOpenReleasePage(updateStatus?.release_url)}
+          >
+            <ExternalLink size={14} /> GitHub Releases を開く
+          </button>
+          {updateStatus?.update_available && (
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                await navigator.clipboard
+                  .writeText("brew upgrade --cask vibe-key-configurer")
+                  .catch(() => {});
+                onNotify("brew upgrade コマンドをコピーしました");
+              }}
+            >
+              <Copy size={14} /> brew コマンドをコピー
+            </button>
+          )}
         </div>
       </div>
 

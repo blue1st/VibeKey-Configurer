@@ -81,7 +81,7 @@ const STATE_META: {
 const DEFAULT_PATTERNS: HookLedPatterns = {
   idle: [0, 0, 0, 0],
   working: [0, 0, 0, 1],
-  waiting: [0, 2, 0, 0],
+  waiting: [0, 2, 1, 0],
   attention: [0, 0, 2, 0],
   listening: [2, 0, 0, 0],
   done: [2, 2, 2, 2],

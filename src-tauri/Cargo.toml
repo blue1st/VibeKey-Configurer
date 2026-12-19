@@ -1,6 +1,6 @@
 [package]
 name = "vibe-key-configurer"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Open-source configurator and resident driver for Ulanzi AU05 Vibe Key"
 
