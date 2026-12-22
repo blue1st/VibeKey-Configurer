@@ -302,7 +302,7 @@ pub fn parse_battery(payload: &[u8]) -> Option<BatteryInfo> {
     }
     let voltage_mv = u16::from_le_bytes([payload[0], payload[1]]);
     let percent_raw = u16::from_le_bytes([payload[2], payload[3]]);
-    if percent_raw > 100 {
+    if voltage_mv == 0 || percent_raw > 100 {
         return None;
     }
     let charging_raw = payload[6];
@@ -401,5 +401,27 @@ mod tests {
         assert_eq!(&frame[0..8], &[0x01, 0x0B, 0x88, 0x04, 0x04, 0x03, 0x02, 0x12]);
         assert_eq!(frame[4 + 4 + 5 * 3], 2);
         assert_eq!(frame[4 + 4 + 5 * 3 + 3], 15);
+    }
+
+    #[test]
+    fn parse_battery_rejects_zero_voltage_and_invalid_values() {
+        // Valid 4120 mV (0x1018), 85% (0x0055), not charging
+        let valid = [0x18, 0x10, 0x55, 0x00, 0x00, 0x00, 0x00];
+        let info = parse_battery(&valid).expect("valid battery payload");
+        assert_eq!(info.voltage_mv, 4120);
+        assert_eq!(info.percent, 85);
+        assert!(!info.charging);
+
+        // Zero voltage dummy payload (e.g. 0 mV, 100%) must be rejected
+        let zero_mv = [0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00];
+        assert!(parse_battery(&zero_mv).is_none());
+
+        // Out-of-range percent
+        let bad_pct = [0x18, 0x10, 0x65, 0x00, 0x00, 0x00, 0x00];
+        assert!(parse_battery(&bad_pct).is_none());
+
+        // Out-of-range charging flag
+        let bad_chg = [0x18, 0x10, 0x50, 0x00, 0x00, 0x00, 0x02];
+        assert!(parse_battery(&bad_chg).is_none());
     }
 }

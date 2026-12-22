@@ -398,7 +398,7 @@ export function App() {
             </button>
           </div>
 
-          {snapshot.battery && (
+          {snapshot.dongle_connected && snapshot.device_online && snapshot.battery && (
             <div className="battery-bar-wrap">
               <div className="battery-meta">
                 <span className="row" style={{ gap: 5 }}>

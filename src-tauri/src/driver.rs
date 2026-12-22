@@ -288,10 +288,16 @@ fn worker_loop(
                 }
                 Ok(None) => {
                     update_snap(&snapshot, &on_snapshot, |s| {
-                        if s.dongle_connected || s.last_error.is_some() {
+                        if s.dongle_connected
+                            || s.device_online
+                            || s.battery.is_some()
+                            || s.last_error.is_some()
+                        {
                             s.dongle_connected = false;
                             s.device_online = false;
                             s.host_control_active = false;
+                            s.idle_paused = false;
+                            s.battery = None;
                             s.last_error = None;
                         }
                     });
@@ -301,6 +307,8 @@ fn worker_loop(
                         s.dongle_connected = false;
                         s.device_online = false;
                         s.host_control_active = false;
+                        s.idle_paused = false;
+                        s.battery = None;
                         s.last_error = Some(err);
                     });
                 }
@@ -628,10 +636,11 @@ fn worker_loop(
                 }
             }
 
-            // Periodic online status + battery check (skip when idle-paused to allow firmware sleep)
-            if !disconnect && !idle_paused && last_online_poll.elapsed() >= Duration::from_secs(5) {
+            // Periodic online status check (queries dongle only so device can still sleep while idle-paused);
+            // battery polling is skipped while idle-paused to avoid waking the device.
+            if !disconnect && last_online_poll.elapsed() >= Duration::from_secs(5) {
                 last_online_poll = Instant::now();
-                match query_reply(
+                match query_reply_raw(
                     d,
                     "poll_online",
                     frames::cmd_dongle_online(),
@@ -644,11 +653,24 @@ fn worker_loop(
                         let online = payload[0] == 0x01;
                         let prev_online = snapshot.lock().unwrap().device_online;
                         if online != prev_online {
+                            if online && idle_paused {
+                                // Device woke back up after sleeping/disconnecting: resume automatically
+                                idle_paused = false;
+                                last_activity = Instant::now();
+                            }
                             update_snap(&snapshot, &on_snapshot, |s| {
                                 s.device_online = online;
+                                if !online {
+                                    s.battery = None;
+                                } else {
+                                    s.idle_paused = idle_paused;
+                                }
                             });
                             if online {
                                 let _ = refresh_full_state(d, &snapshot, &on_snapshot, &emit_pkt);
+                                if snapshot.lock().unwrap().battery.is_some() {
+                                    last_battery_poll = Instant::now();
+                                }
                                 if host_control_enabled && !host_control_active {
                                     if enter_host_online(d, &emit_pkt).is_ok() {
                                         host_control_active = true;
@@ -663,7 +685,7 @@ fn worker_loop(
                             }
                         }
 
-                        if online && last_battery_poll.elapsed() >= Duration::from_secs(20) {
+                        if online && !idle_paused && last_battery_poll.elapsed() >= Duration::from_secs(20) {
                             last_battery_poll = Instant::now();
                             if let Ok(bp) = query_reply(
                                 d,
@@ -682,8 +704,11 @@ fn worker_loop(
                             }
                         }
                     }
-                    Err(_) => {
-                        // Ignore occasional timeout; actual write error triggers disconnect
+                    Err(QueryError::Io(_)) => {
+                        disconnect = true;
+                    }
+                    Err(QueryError::Timeout(_)) => {
+                        // Ignore occasional timeout
                     }
                 }
             }
@@ -748,6 +773,7 @@ fn worker_loop(
                 s.device_online = false;
                 s.host_control_active = false;
                 s.idle_paused = false;
+                s.battery = None;
             });
         }
     }
@@ -800,7 +826,20 @@ where
     send_raw_frame(dev, "software_offline", &frames::cmd_software_online(false), emit_pkt)
 }
 
-fn query_reply<F>(
+enum QueryError {
+    Io(String),
+    Timeout(String),
+}
+
+impl QueryError {
+    fn into_string(self) -> String {
+        match self {
+            Self::Io(s) | Self::Timeout(s) => s,
+        }
+    }
+}
+
+fn query_reply_raw<F>(
     dev: &HidDevice,
     kind: &str,
     req: [u8; 64],
@@ -808,11 +847,11 @@ fn query_reply<F>(
     expected_grp: u8,
     expected_op: u8,
     emit_pkt: &F,
-) -> Result<[u8; 60], String>
+) -> Result<[u8; 60], QueryError>
 where
     F: Fn(&str, &str, &[u8]),
 {
-    send_raw_frame(dev, kind, &req, emit_pkt)?;
+    send_raw_frame(dev, kind, &req, emit_pkt).map_err(QueryError::Io)?;
     let deadline = Instant::now() + Duration::from_millis(550);
     let mut buf = [0u8; 64];
     while Instant::now() < deadline {
@@ -842,10 +881,34 @@ where
                 }
             }
             Ok(_) => {}
-            Err(e) => return Err(format!("HID read error ({kind}): {e}")),
+            Err(e) => return Err(QueryError::Io(format!("HID read error ({kind}): {e}"))),
         }
     }
-    Err(format!("Timeout waiting for {kind}"))
+    Err(QueryError::Timeout(format!("Timeout waiting for {kind}")))
+}
+
+fn query_reply<F>(
+    dev: &HidDevice,
+    kind: &str,
+    req: [u8; 64],
+    expected_cmd: u8,
+    expected_grp: u8,
+    expected_op: u8,
+    emit_pkt: &F,
+) -> Result<[u8; 60], String>
+where
+    F: Fn(&str, &str, &[u8]),
+{
+    query_reply_raw(
+        dev,
+        kind,
+        req,
+        expected_cmd,
+        expected_grp,
+        expected_op,
+        emit_pkt,
+    )
+    .map_err(QueryError::into_string)
 }
 
 fn write_and_refresh<F, U>(
@@ -1109,6 +1172,9 @@ where
 
     update_snap(snapshot, on_snapshot, |s| {
         s.device_online = online;
+        if !online {
+            s.battery = None;
+        }
         if dongle_ver.is_some() {
             s.dongle_version = dongle_ver;
         }
